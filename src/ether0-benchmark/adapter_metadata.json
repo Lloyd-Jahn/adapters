@@ -32,8 +32,8 @@
         "parity_unmatching_agents": [
           "None"
         ],
-        "parity_costs": "$66",
-        "notes": "Parity on all 250 adapted tasks, 3 runs per side with codex@0.166.0 + gpt-5-mini (reasoning effort medium): original 39.07 ± 0.74, Harbor 39.73 ± 0.27 (accuracy %, mean ± sample SEM)."
+        "parity_costs": "$76",
+        "notes": "Parity on all 250 adapted tasks, 3 runs per side with codex@0.166.0 + gpt-5-mini (reasoning effort medium), agent network restricted to the model endpoint and web search off on both sides: original 31.73 ± 1.54, Harbor 33.20 ± 1.06 (accuracy %, mean ± sample SEM). parity_costs covers all parity runs: about $10 for the reported runs and about $66 for the superseded open-network runs."
       }
     ]
   }

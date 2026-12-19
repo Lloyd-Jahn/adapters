@@ -44,7 +44,10 @@ constraints, and multiple-choice property questions (pKa, LD50, ADME, safety, sm
 classes). Each problem's answer is a single molecule. ether0's published baseline prompts a model with
 the problem and extracts the last `<answer>...</answer>` block from its reply. It then scores the
 answer with the problem's reward function:
-- exact molecule matching for reaction products, names and multiple-choice options;
+- exact molecule matching (`product_eval`) for reaction products and names;
+- normalized text matching (`str_eval`) for the multiple-choice property questions: the answer must
+  match the chosen option's SMILES string after ether0's text normalization (which includes case
+  folding), so a different but equivalent SMILES of the same molecule does not count;
 - RDKit checks of molecular formula and functional groups for the design problems.
 
 The benchmark's metric is accuracy, the mean of the binary per-problem rewards.
@@ -68,8 +71,9 @@ The benchmark's metric is accuracy, the mean of the binary per-problem rewards.
   - Only `/app/answer.txt` is passed in from the agent's environment. It is declared as a task
     artifact, so it is also saved with every trial and trials can be regraded.
   - Graders and reference answers are never present in the agent's environment.
-- **Clean agent environment**: the task image is `python:3.11-slim` plus `git`, `curl` and two system
-  libraries RDKit needs at import time. No chemistry toolkit is pre-installed for the agent.
+- **Agent environment**: the task image is `python:3.11-slim` plus `git`, `curl` and RDKit 2025.3.2 (the
+  version ether0's reward code uses). During the agent phase the network is restricted to the agent's
+  model endpoint, so the agent cannot look up answers online (see Notes & Caveats).
 - **Oracle**: `solution/solve.sh` writes the dataset's reference answer in ether0's answer format. The
   reference is `answer_info` for exact-match problems and the dataset's `ideal` molecule for constraint
   problems.
@@ -178,32 +182,30 @@ Available flags:
 ## Comparison with Original Benchmark (Parity)
 
 Parity was run on all 250 adapted tasks, three runs per side, with the same agent, model, container
-image and prompt on both sides. Accuracy is the percentage of tasks with reward 1, reported as
-mean ± sample SEM over runs.
+image, prompt and network policy on both sides. Accuracy is the percentage of tasks with reward 1,
+reported as mean ± sample SEM over runs.
 
 | Agent | Model | Metric | Number of Runs | Dataset Size | Original Benchmark Performance | Harbor Adapter Performance |
 |-------|-------|--------|------------------|--------------|------------------------------|----------------------------|
-| codex@0.166.0 | gpt-5-mini | Accuracy (%) | 3 | 250 (100% of adapted set) | 39.07 ± 0.74 | 39.73 ± 0.27 |
+| codex@0.166.0 | gpt-5-mini | Accuracy (%) | 3 | 250 (100% of adapted set) | 31.73 ± 1.54 | 33.20 ± 1.06 |
 
-- Per-run accuracy (%): original 40.0 / 37.6 / 39.6; Harbor 40.0 / 39.2 / 40.0. The run-score ranges overlap, so the two sides match.
-- Codex ran with reasoning effort `medium` on both sides. The Harbor side ran on Harbor 0.26.0.
-- The model is the `gpt-5-mini` alias, because the 2077AI endpoint used for parity offers no dated
-  snapshot. Both sides used the same endpoint, and the two sides of each run ran concurrently.
-- Trials that failed for infrastructure reasons (API or network errors) were rerun with identical settings, so every run is scored on all 250 tasks.
-- The parity runs used the adapter's earlier shared-verifier layout. After the switch to the separate
-  verifier, all 1,500 parity submissions (3 runs x 250 tasks x 2 sides) were regraded with it on
-  Harbor 0.27.0, and every reward was identical. The earlier layout did not save the Harbor-side
-  answer files, so they were rebuilt offline by replaying each agent's logged write commands.
+- Per-run accuracy (%): original 34.0 / 32.4 / 28.8; Harbor 34.8 / 31.2 / 33.6. The run-score ranges overlap, so the two sides match.
+- Codex ran with reasoning effort `medium` on both sides; the Harbor side ran on Harbor 0.29.0.
+- Both sides restrict the agent phase to the model endpoint (Harbor's egress-control allowlist; the original-side runner uses the same sidecar) and run Codex with web search disabled. No trial on either side used web search.
+- The 2077AI endpoint used for parity offers only the gpt-5-mini alias; its Chat Completions responses report gpt-5-mini-2025-08-07 for it. Both sides used the same endpoint, and the two sides of each run ran concurrently.
+- No trial failed for infrastructure reasons. Every Harbor trial keeps the agent's `/app/answer.txt`
+  as an artifact when the agent wrote one.
+- These runs supersede an earlier set run with open agent network access and web search (original 39.07 ± 0.74, Harbor 39.73 ± 0.27).
 
 Links:
 - Original benchmark: [Future-House/ether0](https://github.com/Future-House/ether0) and
   [futurehouse/ether0-benchmark](https://huggingface.co/datasets/futurehouse/ether0-benchmark)
-- Original-side parity fork: [Lloyd-Jahn/ether0 @ harbor-parity](https://github.com/Lloyd-Jahn/ether0/tree/harbor-parity)
+- Original-side parity fork: [Lloyd-Jahn/ether0 @ f499acb](https://github.com/Lloyd-Jahn/ether0/tree/f499acb6da4dca5eb97e60eeb6471e9e111b64e9)
 - Adapter PR: [harbor-index/adapters#13](https://github.com/harbor-index/adapters/pull/13)
 - Dataset PR: [harbor-framework/harbor-datasets#289](https://github.com/harbor-framework/harbor-datasets/pull/289)
 - Parity results on Hugging Face: [harborframework/parity-experiments#295](https://huggingface.co/datasets/harborframework/parity-experiments/discussions/295). That repository is
   over the Hub's file limit, so the files are mirrored at
-  [Lloyd-Jahn/ether0-benchmark-parity-experiments](https://huggingface.co/datasets/Lloyd-Jahn/ether0-benchmark-parity-experiments/tree/44a88746852635c6f86440610618b8d4ac9dc263/adapters/ether0-benchmark) for now.
+  [Lloyd-Jahn/ether0-benchmark-parity-experiments](https://huggingface.co/datasets/Lloyd-Jahn/ether0-benchmark-parity-experiments/tree/main/adapters/ether0-benchmark) for now.
 
 **Reproduction** (export `OPENAI_API_KEY`, and `OPENAI_BASE_URL` for an OpenAI-compatible endpoint, on
 both sides; repeat each run command for runs 2 and 3):
@@ -214,10 +216,13 @@ both sides; repeat each run command for runs 2 and 3):
    docker build -t ether0-parity-env:latest harbor_parity/environment
    docker build --build-arg BASE_IMAGE=ether0-parity-env:latest --build-arg CODEX_VERSION=0.166.0 \
      -f harbor_parity/environment/Dockerfile.codex -t ether0-parity-codex:0.166.0 harbor_parity/environment
+   # Harbor's egress-control sidecar, for the agent-phase allowlist
+   docker build -t harbor-egress-sidecar \
+     "$(python -c 'import harbor, os; print(os.path.join(os.path.dirname(harbor.__file__), "environments/docker/harbor-docker-egress-control-sidecar"))')"
    cd harbor_parity
    uv run python run_parity.py --run-name original-run-1 --runtime docker \
-     --image ether0-parity-codex:0.166.0 --model gpt-5-mini --codex-version 0.166.0 \
-     --reasoning-effort medium --n-concurrent 6 --results-dir results
+     --image ether0-parity-codex:0.166.0 --egress-image harbor-egress-sidecar --agent-network allowlist \
+     --model gpt-5-mini --codex-version 0.166.0 --reasoning-effort medium --n-concurrent 6 --results-dir results
    ```
 2. Harbor side, from this repository (same image):
    ```bash
@@ -234,27 +239,31 @@ both sides; repeat each run command for runs 2 and 3):
   and retro-synthesis (`rxn_forward`) problems do not include a reference answer in the released dataset,
   so the oracle-100% requirement cannot be met for them. The latter two types are also scored through
   ether0's model-based remote reward server. This 250-task scope was agreed with the Harbor team
-  before the adapter was built.
+  before the adapter was built. The excluded IDs are listed in `excluded_problems.json`.
 - **Benchmark bugs.** None found in the 250 adapted problems: every reference answer scores 1.0
-  with ether0's reward code (oracle 250/250 on Harbor 0.27.0).
+  with ether0's reward code (oracle 250/250 on Harbor 0.29.0).
 - **Prompt modification.** The only change to ether0's baseline prompt is the final sentence asking the
   agent to write its response to `/app/answer.txt`. Parity runs apply the same text on both sides.
-- **Tools.** ether0's baseline is a single LLM call without tools. Harbor agents run in a container with
-  shell access and network access, so they may install packages (e.g. RDKit) themselves. The image does
-  not pre-install chemistry toolkits. Parity runs give both sides the same agent and environment.
+- **Tools and network.** ether0's baseline is a single LLM call without tools, and its human experts
+  used no outside tools besides ChemDraw. Harbor agents get a shell and RDKit, but during the agent
+  phase `[agent] network_mode = "allowlist"` lets them reach only their model endpoint. With open
+  internet an agent could download the public test split with its reference answers, or look up
+  answers in compound databases. A non-public agent phase also makes Harbor turn off the agent's
+  hosted web search. Parity runs give both sides the same agent, environment and network policy.
 - **Verifier image build.** Building `tests/Dockerfile` downloads about 200 MB of pinned wheels from
   PyPI and ether0 from GitHub. All layers except the final copy of the task's test files are identical
   across tasks, so the container runtime's build cache reuses them after the first task.
 - **Pinned RDKit.** Molecule canonicalization can differ between RDKit releases, so the verifier uses
   ether0's locked RDKit 2025.3.2 rather than the latest release.
-- **Reward-function exceptions.** If a reward function raises on a malformed answer, the task scores 0.
-  ether0's baseline script would stop with the exception instead.
+- **Grading failures.** ether0's reward functions return 0 for malformed answers. A probe of all four
+  functions with 32 malformed answers each raised no exception. If grading does raise, `grade.py` writes
+  no reward, so the trial is reported as a verifier error rather than a wrong answer. ether0's
+  baseline script also stops on an exception.
 - **Dockerfile notes.**
   - `APT::Sandbox::User "root"` lets `apt` work in user-namespace runtimes such as rootless Podman with a
     single UID mapping.
-  - `libxrender1` and `libxext6` are required by RDKit's wheels at import time. The verifier image needs
-    them for grading. The agent image keeps them, as in the parity runs, in case the agent installs
-    RDKit itself.
+  - `libxrender1` and `libxext6` are required by RDKit's wheels at import time, in both the agent and
+    the verifier image.
   - Neither affects scoring.
 
 ## Installation / Prerequisites
@@ -269,11 +278,16 @@ both sides; repeat each run command for runs 2 and 3):
 - Network access to Hugging Face (task generation), and to PyPI and GitHub when the verifier image is
   built.
 - API keys for the agent/model you evaluate, exported as environment variables.
+- A container runtime that supports Harbor's network allowlist (for Docker/Podman: Linux containers and
+  the nftables features Harbor's egress-control sidecar uses).
 
 ## Troubleshooting
 
-- **Reward 0 with `ImportError: libXrender.so.1`**: the image is missing RDKit's system libraries; rebuild
-  from the template Dockerfile (it installs `libxrender1` and `libxext6`).
+- **Verifier error with `ImportError: libXrender.so.1`**: the image is missing RDKit's system libraries;
+  rebuild from the template Dockerfile (it installs `libxrender1` and `libxext6`).
+- **The agent cannot reach its model during the run**: Harbor allowlists the agent's inference host
+  automatically. If it cannot infer the host (e.g. a custom endpoint), pass it with
+  `--allow-agent-host <host>`; an explicit list replaces the automatic entry.
 - **Verifier environment fails to start (image build error or timeout)**: the image build cannot reach
   PyPI/GitHub. Configure your container runtime's build proxy, then rerun. Once one build succeeds, the
   build cache serves the shared layers to the other tasks.
